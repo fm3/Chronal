@@ -117,7 +117,7 @@ public class AudioDispatcher implements Runnable {
     /**
      * If true the dispatcher stops dispatching audio.
      */
-    private boolean stopped;
+    private volatile boolean stopped;
 
     /**
      * If true then the first buffer is only filled up to buffer size - hop size
@@ -405,6 +405,12 @@ public class AudioDispatcher implements Runnable {
             if(bytesRead == -1){
                 // The end of the stream is reached if the number of bytes read during this iteration equals -1
                 endOfStream = true;
+            }else if(bytesRead < 0){
+                // Android's AudioRecord.read() reports failures as negative error codes
+                // (e.g. ERROR_DEAD_OBJECT = -6, ERROR_INVALID_OPERATION = -3, ERROR_BAD_VALUE = -2).
+                // Adding them to totalBytesRead would make this loop spin forever. (Added by metronome app)
+                if(stopped) break;
+                throw new IOException("Audio input stream read failed with error code " + bytesRead);
             }else{
                 // Otherwise add the number of bytes read to the total
                 totalBytesRead += bytesRead;

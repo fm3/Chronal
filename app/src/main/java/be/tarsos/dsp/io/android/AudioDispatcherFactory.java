@@ -73,7 +73,12 @@ public class AudioDispatcherFactory {
 
             TarsosDSPAudioInputStream audioStream = new AndroidAudioInputStream(audioInputStream, format);
             //start recording ! Opens the stream.
-            audioInputStream.startRecording();
+            try {
+                audioInputStream.startRecording();
+            } catch (IllegalStateException e) { /* Added by metronome app */
+                audioInputStream.release(); // don't leak the native recorder when retrying
+                throw e;
+            }
             return new AudioDispatcher(audioStream,audioBufferSize,bufferOverlap);
         }else{
             throw new IllegalArgumentException("Buffer size too small should be at least " + (minAudioBufferSize *2));

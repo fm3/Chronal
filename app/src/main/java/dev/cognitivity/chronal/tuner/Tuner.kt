@@ -41,7 +41,9 @@ class Tuner {
     var lastUpdate = 0L
     var threshold = Settings.AUDIO_THRESHOLD.get()
 
-    private val dispatcher: AudioDispatcher
+    @Volatile private var running = true
+    @Volatile private var dispatcher: AudioDispatcher? = null
+
     private val pitchDetectionHandler = PitchDetectionHandler { res, event ->
         if(event.getdBSPL() == Double.NEGATIVE_INFINITY) { // mic access failure
             hz = Float.NaN
@@ -81,9 +83,7 @@ class Tuner {
         if (ActivityCompat.checkSelfPermission(ChronalApp.getInstance(), Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             throw IllegalStateException("Tuner is missing RECORD_AUDIO permission")
         }
-        dispatcher = AudioDispatcherFactory.fromDefaultMicrophone(22050, 4096, 3072)
-        dispatcher.addAudioProcessor(pitchProcessor)
-        audioThread = Thread(dispatcher, "Audio Thread")
+        audioThread = Thread(::audioLoop, "Audio Thread")
         audioThread.start()
         if(ChronalApp.getInstance().tuner != null) {
             ChronalApp.getInstance().tuner!!.stop()
@@ -91,9 +91,57 @@ class Tuner {
         ChronalApp.getInstance().tuner = this
     }
 
+    /**
+     * Runs the audio dispatcher and recreates it whenever the microphone stream fails
+     * (e.g. the system invalidates the AudioRecord), instead of leaving the tuner stuck.
+     */
+    private fun audioLoop() {
+        while(running) {
+            try {
+                val newDispatcher = try {
+                    AudioDispatcherFactory.fromDefaultMicrophone(22050, 4096, 3072)
+                } catch (e: IllegalStateException) {
+                    // AudioRecord could not be started, e.g. while the audio system recovers
+                    Log.w("Tuner", "Failed to open microphone, retrying", e)
+                    null
+                }
+                if(newDispatcher != null) {
+                    newDispatcher.addAudioProcessor(pitchProcessor)
+                    dispatcher = newDispatcher
+                    if(!running) { // stop() was called while we were setting up
+                        newDispatcher.stop()
+                        break
+                    }
+                    newDispatcher.run()
+                    // AudioRecord.ERROR (-1) is treated as "end of stream" by the dispatcher
+                    if(running) Log.w("Tuner", "Audio input ended unexpectedly, restarting microphone")
+                }
+            } catch (e: Error) {
+                // AudioDispatcher.run() wraps read failures in a plain java.lang.Error.
+                // Subclasses (OutOfMemoryError, LinkageError, AssertionError, ...) are real bugs.
+                if(e.javaClass != Error::class.java) throw e
+                Log.w("Tuner", "Audio input failed, restarting microphone", e)
+            } finally {
+                try {
+                    dispatcher?.stop()
+                } catch (e: Exception) {
+                    Log.w("Tuner", "Failed to close audio input", e)
+                }
+                dispatcher = null
+            }
+            if(!running) break
+            hz = Float.NaN // show the microphone error until audio comes back
+            try {
+                Thread.sleep(100)
+            } catch (_: InterruptedException) {
+                break
+            }
+        }
+    }
+
     fun stop() {
-        dispatcher.removeAudioProcessor(pitchProcessor)
-        dispatcher.stop()
+        running = false
+        dispatcher?.stop()
         if(audioThread.isAlive) audioThread.interrupt()
         if(ChronalApp.getInstance().tuner == this) {
             ChronalApp.getInstance().tuner = null

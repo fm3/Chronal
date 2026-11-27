@@ -50,7 +50,11 @@ public class AndroidAudioInputStream implements TarsosDSPAudioInputStream{
 
     @Override
     public void close() throws IOException {
-        underlyingStream.stop();
+        try {
+            underlyingStream.stop();
+        } catch (IllegalStateException ignored) {
+            // the recording may already be dead/uninitialized; still release it below
+        }
         underlyingStream.release();
     }
 
